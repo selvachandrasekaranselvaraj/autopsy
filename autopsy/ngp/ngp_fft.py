@@ -1,37 +1,45 @@
 import numpy as np
-from tqdm import tqdm
-from autopsy.msd.autocorrFFT import autocorrFFT
+from autopsy.msd.fft import fft
+
+
+def ngp_moments(r):
+    """
+    Computes <|dr(m)|^2> and <|dr(m)|^4>, averaged over all time origins, for
+    a single particle's trajectory, where dr(m) = r(t+m) - r(t). Both moments
+    depend only on displacements, so they (and the NGP built from them) are
+    invariant to shifting the whole trajectory by a constant offset.
+
+    The second moment reuses the exact FFT-based MSD trick (already correct
+    elsewhere in this package). The fourth moment has cross terms between
+    r(t+m) and r(t) that a similar FFT shortcut would have to account for
+    (unlike the quadratic case), so it is computed directly per lag.
+
+    :param r: array[float], single-atom positions over time, shape (n_frames, 3)
+    :return: (msd_t, m4d_t): each array[float] of length n_frames, indexed by lag m
+    """
+    n_frames = len(r)
+    msd_t = fft(r)
+
+    m4d_t = np.zeros(n_frames)
+    for m in range(1, n_frames):
+        dr2 = np.square(r[m:] - r[:-m]).sum(axis=1)
+        m4d_t[m] = np.mean(dr2 * dr2)
+
+    return msd_t, m4d_t
+
 
 def ngp_fft(r):
     """
-    Computes Non Gaussian Parameter (NGP) using the fast Fourier transform.
+    Computes the non-Gaussian parameter (NGP) for a single particle's
+    trajectory: alpha2(m) = 3 * <|dr(m)|^4> / (5 * <|dr(m)|^2>^2) - 1.
 
-    :param r: array[float], atom positions over time with shape (n_frames, n_atoms)
-    :return: ngp_t: array[float], NGP values over time
+    :param r: array[float], single-atom positions over time, shape (n_frames, 3)
+    :return: ngp_t: array[float], NGP at each lag m (ngp_t[0] is undefined, set to 0)
     """
-    N = len(r)
-    D = np.square(r).sum(axis=1) 
-    D = np.append(D, 0) 
-    D_squre = D * D
-    
-    S2 = sum([autocorrFFT(r[:, i]) for i in range(r.shape[1])])
-    S2_squre = sum([autocorrFFT(r[:, i] * r[:, i]) for i in range(r.shape[1])])
-    
-    Q = 2 * D.sum()
-    Q_squre = 2 * D_squre.sum()
-    
-    S1 = np.zeros(N)
-    S1_squre = np.zeros(N)
-    
-    for m in tqdm(range(N)):
-        Q = Q - D[m - 1] - D[N - m]
-        S1[m] = Q / (N - m)
-        
-        Q_squre = Q_squre - D_squre[m - 1] - D_squre[N - m]
-        S1_squre[m] = Q_squre / (N - m)  
+    msd_t, m4d_t = ngp_moments(r)
 
-    msd_t = S1 - 2 * S2
-    m4d_t = S1_squre - 2 * S2_squre
-    ngp_t = ((3 * m4d_t) / (5 * msd_t * msd_t)) - 1
-    
-    return ngp_t / N
+    with np.errstate(divide="ignore", invalid="ignore"):
+        ngp_t = (3 * m4d_t) / (5 * msd_t * msd_t) - 1
+    ngp_t[0] = 0.0
+
+    return ngp_t
